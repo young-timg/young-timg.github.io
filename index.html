@@ -139,7 +139,6 @@
             font-size: 0.75rem; color: #3498db; margin-top: 2px; display: none;
         }
         .control-item.select-item.mode-select select { width: 110px; }
-        /* 和弦类型选择行 */
         .chord-type-group {
             display: none;
             align-items: center;
@@ -230,7 +229,6 @@
             </div>
         </div>
 
-        <!-- 和弦类型选择（仅三和弦模式下显示） -->
         <div class="chord-type-group" id="chordTypeGroup">
             <label>和弦类型：</label>
             <label class="chk-item"><input type="checkbox" id="chkMajor" checked> 大三和弦</label>
@@ -283,6 +281,33 @@
     </div>
 
     <script>
+        // ---------- 全局 AudioContext（iOS 关键修复） ----------
+        let globalAudioContext = null;
+
+        function getAudioContext() {
+            if (!globalAudioContext) {
+                const AudioContext = window.AudioContext || window.webkitAudioContext;
+                if (AudioContext) {
+                    globalAudioContext = new AudioContext();
+                }
+            }
+            if (globalAudioContext && globalAudioContext.state === 'suspended') {
+                globalAudioContext.resume();
+            }
+            return globalAudioContext;
+        }
+
+        // ---------- iOS 音频解锁 ----------
+        function unlockAudioForIOS() {
+            const ctx = getAudioContext();
+            if (ctx && ctx.state === 'suspended') {
+                ctx.resume();
+            }
+            if (typeof Howler !== 'undefined' && Howler.ctx && Howler.ctx.state === 'suspended') {
+                Howler.ctx.resume();
+            }
+        }
+
         // ---------- 音色管理 ----------
         const soundCache = {};
         let soundMode = 'acoustic_grand_piano';
@@ -299,8 +324,8 @@
         };
 
         function playSynthesizedNote(freq, duration = 0.8, volume = 0.6) {
-            const AudioContext = window.AudioContext || window.webkitAudioContext;
-            let ctx = new AudioContext();
+            const ctx = getAudioContext();
+            if (!ctx) return;
             const now = ctx.currentTime;
             const osc1 = ctx.createOscillator();
             const gain1 = ctx.createGain();
@@ -337,7 +362,6 @@
             osc2.stop(now + duration + 0.2);
             osc3.stop(now + duration + 0.2);
             osc4.stop(now + duration + 0.2);
-            setTimeout(() => { masterGain.gain.setValueAtTime(0, ctx.currentTime); }, (duration + 0.2) * 1000);
         }
 
         function getNoteUrl(noteName) {
@@ -366,7 +390,6 @@
             return base * Math.pow(2, oct - 3);
         }
 
-        // 音名 → MIDI 编号（C4 = 60）
         function noteNameToMidi(noteName) {
             const match = noteName.match(/^([A-G]#?)(\d)$/);
             if (!match) return null;
@@ -379,7 +402,6 @@
             return (oct + 1) * 12 + semi;
         }
 
-        // MIDI 编号 → 音名
         function midiToNoteName(midi) {
             if (midi < 0 || midi > 127) return null;
             const names = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -393,15 +415,28 @@
             const url = getNoteUrl(noteName);
             if (!url || soundCache[noteName]) return;
             const sound = new Howl({
-                src: [url], autoplay: false, html5: true, volume: 0.8,
+                src: [url],
+                autoplay: false,
+                html5: true,
+                volume: 0.8,
+                preload: 'auto',
+                format: ['mp3'],
                 onloaderror: function(e) {
                     console.warn('预加载失败:', noteName, e);
-                    sampleLoadFailed = true;
-                    document.getElementById('soundType').value = 'synthesized';
-                    soundMode = 'synthesized';
-                    updateSoundStatusBadge('synthesized', true);
-                    document.getElementById('errorTip').textContent = '⚠️ 真实音色加载失败，已自动切换为合成音色';
-                    document.getElementById('errorTip').style.display = 'block';
+                    if (!sampleLoadFailed) {
+                        sampleLoadFailed = true;
+                        document.getElementById('soundType').value = 'synthesized';
+                        soundMode = 'synthesized';
+                        updateSoundStatusBadge('synthesized', true);
+                        document.getElementById('errorTip').textContent = '⚠️ 真实音色加载失败，已自动切换为合成音色';
+                        document.getElementById('errorTip').style.display = 'block';
+                    }
+                },
+                onplayerror: function(id, err) {
+                    console.warn('播放失败（可能是 iOS 自动播放限制）:', err);
+                    sound.once('unlock', function() {
+                        sound.play();
+                    });
                 }
             });
             soundCache[noteName] = sound;
@@ -443,7 +478,13 @@
                 return;
             }
             if (soundCache[noteName]) {
-                soundCache[noteName].play();
+                try {
+                    soundCache[noteName].play();
+                } catch (e) {
+                    console.warn('播放失败，回退合成音:', e);
+                    const freq = getFreqFromNoteName(noteName);
+                    if (freq) playSynthesizedNote(freq, duration);
+                }
                 return;
             }
             const freq = getFreqFromNoteName(noteName);
@@ -528,21 +569,18 @@
         const inputKeyboard = document.getElementById('inputKeyboard');
         const soundTypeSelect = document.getElementById('soundType');
 
-        // 和弦类型复选框
         const chordTypeGroup = document.getElementById('chordTypeGroup');
         const chkMajor = document.getElementById('chkMajor');
         const chkMinor = document.getElementById('chkMinor');
         const chkDim = document.getElementById('chkDim');
         const chkAug = document.getElementById('chkAug');
 
-        // 模式切换
         modeSelect.addEventListener('change', function() {
             trainingMode = this.value;
             clearUserInput();
             stopPlayback();
             noteDisplay.textContent = '— — —';
 
-            // 显示/隐藏和弦类型选择
             if (trainingMode === 'chord') {
                 chordTypeGroup.classList.add('show');
                 statusBar.textContent = '三和弦听辨模式 – 点击「播放」听取参考音和三和弦';
@@ -558,7 +596,6 @@
 
         soundTypeSelect.addEventListener('change', function() { switchSoundType(this.value); });
 
-        // 生成 E2~E4 范围音名列表
         function getNoteListE2toE4(includeChromatic) {
             const noteNames = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
             const whiteNoteNames = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
@@ -605,58 +642,58 @@
         fillNoteRangeSelect(highNoteSelect, 'E4');
 
         function buildInputKeyboard() {
-			inputKeyboard.innerHTML = '';
-			const allKeys = [];
-			const noteNames = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-			let currentOct = 2, currentIdx = noteNames.indexOf('E');
-			const endOct = 4, endIdx = noteNames.indexOf('E');
-			while (true) {
-				const noteName = noteNames[currentIdx];
-				allKeys.push(noteName + currentOct);
-				if (currentOct === endOct && currentIdx === endIdx) break;
-				currentIdx++;
-				if (currentIdx === 12) { currentIdx = 0; currentOct++; }
-			}
-			const blackKeys = ['C#', 'D#', 'F#', 'G#', 'A#'];
-			allKeys.forEach(full => {
-				const match = full.match(/^([A-G]#?)(\d)$/);
-				const name = match[1];
-				const octave = match[2];
-				const isBlack = blackKeys.includes(name);
+            inputKeyboard.innerHTML = '';
+            const allKeys = [];
+            const noteNames = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+            let currentOct = 2, currentIdx = noteNames.indexOf('E');
+            const endOct = 4, endIdx = noteNames.indexOf('E');
+            while (true) {
+                const noteName = noteNames[currentIdx];
+                allKeys.push(noteName + currentOct);
+                if (currentOct === endOct && currentIdx === endIdx) break;
+                currentIdx++;
+                if (currentIdx === 12) { currentIdx = 0; currentOct++; }
+            }
+            const blackKeys = ['C#', 'D#', 'F#', 'G#', 'A#'];
+            allKeys.forEach(full => {
+                const match = full.match(/^([A-G]#?)(\d)$/);
+                const name = match[1];
+                const octave = match[2];
+                const isBlack = blackKeys.includes(name);
 
-				const keyDiv = document.createElement('div');
-				keyDiv.className = 'key ' + (isBlack ? 'black' : 'white');
-				keyDiv.dataset.note = full;
+                const keyDiv = document.createElement('div');
+                keyDiv.className = 'key ' + (isBlack ? 'black' : 'white');
+                keyDiv.dataset.note = full;
 
-				// 音名 + 下标八度
-				if (isBlack) {
-					keyDiv.textContent = '♯';
-				} else {
-					keyDiv.innerHTML = name + '<sub>' + octave + '</sub>';
-				}
+                if (isBlack) {
+                    keyDiv.textContent = '♯';
+                } else {
+                    keyDiv.innerHTML = name + '<sub>' + octave + '</sub>';
+                }
 
-				keyDiv.addEventListener('click', function(e) {
-				e.stopPropagation();
-				const note = this.dataset.note;
-				playNoteByName(note, 0.6);
-				if (trainingMode === 'interval') {
-					if (userInputNotes.length >= 2) userInputNotes = [];
-						userInputNotes.push(note);
-						userInputNotes.sort((a, b) => getFreqFromNoteName(a) - getFreqFromNoteName(b));
-				} else if (trainingMode === 'chord') {
-					if (userInputNotes.length >= 3) userInputNotes = [];
-						userInputNotes.push(note);
-						userInputNotes.sort((a, b) => getFreqFromNoteName(a) - getFreqFromNoteName(b));
-				} else {
-					userInputNotes.push(note);
-				}
-				updateUserInputDisplay();
-				this.classList.add('selected');
-				setTimeout(() => this.classList.remove('selected'), 200);
-			});
-			inputKeyboard.appendChild(keyDiv);
-		});
-	}
+                keyDiv.addEventListener('click', function(e) {
+                    e.stopPropagation();
+                    unlockAudioForIOS();
+                    const note = this.dataset.note;
+                    playNoteByName(note, 0.6);
+                    if (trainingMode === 'interval') {
+                        if (userInputNotes.length >= 2) userInputNotes = [];
+                        userInputNotes.push(note);
+                        userInputNotes.sort((a, b) => getFreqFromNoteName(a) - getFreqFromNoteName(b));
+                    } else if (trainingMode === 'chord') {
+                        if (userInputNotes.length >= 3) userInputNotes = [];
+                        userInputNotes.push(note);
+                        userInputNotes.sort((a, b) => getFreqFromNoteName(a) - getFreqFromNoteName(b));
+                    } else {
+                        userInputNotes.push(note);
+                    }
+                    updateUserInputDisplay();
+                    this.classList.add('selected');
+                    setTimeout(() => this.classList.remove('selected'), 200);
+                });
+                inputKeyboard.appendChild(keyDiv);
+            });
+        }
         buildInputKeyboard();
 
         function updateUserInputDisplay() {
@@ -830,12 +867,10 @@
                 ? ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
                 : ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
 
-            // ---- 三和弦听辨（三度叠置） ----
             if (trainingMode === 'chord') {
                 const refNote = root + octave;
                 currentReferenceNote = refNote;
 
-                // 根据复选框筛选允许的和弦类型
                 const allowedTypes = [];
                 if (chkMajor.checked) allowedTypes.push({ third: 4, fifth: 7, name: '大三' });
                 if (chkMinor.checked) allowedTypes.push({ third: 3, fifth: 7, name: '小三' });
@@ -853,15 +888,12 @@
 
                 while (!triad && attempts < maxAttempts) {
                     attempts++;
-
-                    // 随机选根音
                     const rootName = availableNames[Math.floor(Math.random() * availableNames.length)];
                     const rootOct = Math.min(7, Math.max(2, octave + Math.floor(Math.random() * 5) - 2));
                     const rootFull = rootName + rootOct;
                     const rootMidi = noteNameToMidi(rootFull);
                     if (rootMidi === null) continue;
 
-                    // 从允许的类型中随机选一种
                     const type = allowedTypes[Math.floor(Math.random() * allowedTypes.length)];
                     const thirdMidi = rootMidi + type.third;
                     const fifthMidi = rootMidi + type.fifth;
@@ -875,12 +907,10 @@
                     const fifthF = getFreqFromNoteName(fifthFull);
                     if (!rootF || !thirdF || !fifthF) continue;
 
-                    // 音域检查
                     if (rootF < lowFreq || rootF > highFreq) continue;
                     if (thirdF < lowFreq || thirdF > highFreq) continue;
                     if (fifthF < lowFreq || fifthF > highFreq) continue;
 
-                    // 相邻音程限制：只对最高音（五音）与参考音之间的音程做限制
                     if (maxSemitone > 0) {
                         const refF = getFreqFromNoteName(refNote);
                         const semiDiff = Math.abs(Math.round(12 * Math.log2(fifthF / refF)));
@@ -912,7 +942,6 @@
                 return;
             }
 
-            // ---- 音程听辨（两个音） ----
             if (trainingMode === 'interval') {
                 const refNote = root + octave;
                 currentReferenceNote = refNote;
@@ -956,7 +985,7 @@
                 return;
             }
 
-            // ---- 旋律听辨 ----
+            // 旋律听辨
             const freqs = [];
             const noteNamesWithOct = [];
             freqs.push(rootFreq);
@@ -1030,17 +1059,26 @@
 
         function nextQuestion() { generateAndPlay(); }
 
-        playBtn.addEventListener('click', generateAndPlay);
-        repeatBtn.addEventListener('click', repeatCurrentMelody);
+        playBtn.addEventListener('click', () => {
+            unlockAudioForIOS();
+            generateAndPlay();
+        });
+        repeatBtn.addEventListener('click', () => {
+            unlockAudioForIOS();
+            repeatCurrentMelody();
+        });
         revealBtn.addEventListener('click', revealAnswer);
         stopBtn.addEventListener('click', stopPlayback);
-        nextBtn.addEventListener('click', nextQuestion);
+        nextBtn.addEventListener('click', () => {
+            unlockAudioForIOS();
+            nextQuestion();
+        });
         clearInputBtn.addEventListener('click', clearUserInput);
         checkAnswerBtn.addEventListener('click', checkAnswer);
 
         document.addEventListener('keydown', (e) => {
             if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
-            if (e.code === 'Space') { e.preventDefault(); repeatCurrentMelody(); }
+            if (e.code === 'Space') { e.preventDefault(); unlockAudioForIOS(); repeatCurrentMelody(); }
         });
 
         window.addEventListener('load', () => {
@@ -1048,7 +1086,8 @@
             soundMode = 'acoustic_grand_piano';
             updateSoundStatusBadge('acoustic_grand_piano', false);
             statusBar.textContent = '就绪 – 正在预加载原声钢琴…';
-            preloadAllKeyboardNotes();
+            // iOS: 延迟预加载
+            setTimeout(() => { preloadAllKeyboardNotes(); }, 500);
             modeSelect.value = 'melody';
             trainingMode = 'melody';
             chordTypeGroup.classList.remove('show');
@@ -1056,6 +1095,16 @@
             if ([...rootSelect.options].some(o => o.value === 'A3')) rootSelect.value = 'A3';
             lowNoteSelect.value = 'G2';
             highNoteSelect.value = 'D4';
+
+            // iOS 音频解锁监听
+            if (typeof Howler !== 'undefined') {
+                document.addEventListener('touchstart', function unlockHandler() {
+                    if (Howler.ctx && Howler.ctx.state === 'suspended') {
+                        Howler.ctx.resume();
+                    }
+                    document.removeEventListener('touchstart', unlockHandler);
+                }, { once: true });
+            }
         });
     </script>
 </body>
