@@ -5,20 +5,6 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>练耳训练</title>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/howler/2.2.3/howler.min.js"></script>
-    <script>
-        // 【iOS 关键修复】在 Howler 初始化前设置音频会话模式为 'playback'
-        // 这能解决两个问题：
-        // 1. 网页音频受静音开关控制 → 改为可播放
-        // 2. 网页抢占音频通道导致其他 App 静音 → 改为可混合
-        if (typeof navigator !== 'undefined' && navigator.audioSession) {
-            try {
-                navigator.audioSession.type = 'playback';
-                console.log('iOS AudioSession 设置为 playback 模式');
-            } catch (e) {
-                console.warn('设置 AudioSession 失败:', e);
-            }
-        }
-    </script>
     <style>
         * { box-sizing: border-box; font-family: system-ui, sans-serif; }
         body {
@@ -295,20 +281,8 @@
     </div>
 
     <script>
-        // ---------- iOS 音频会话设置（关键修复） ----------
-        // 设置为 'playback' 模式，允许音频在静音开关开启时播放，且不打断其他 App
-        if (typeof navigator !== 'undefined' && navigator.audioSession) {
-            try {
-                navigator.audioSession.type = 'playback';
-                console.log('iOS AudioSession 设置为 playback 模式');
-            } catch (e) {
-                console.warn('设置 AudioSession 失败:', e);
-            }
-        }
-
         // ---------- 全局 AudioContext（iOS 关键修复） ----------
         let globalAudioContext = null;
-        let audioInitialized = false;  // 【关键修复】延迟初始化标记
 
         function getAudioContext() {
             if (!globalAudioContext) {
@@ -440,12 +414,9 @@
             if (sampleLoadFailed || soundMode === 'synthesized') return;
             const url = getNoteUrl(noteName);
             if (!url || soundCache[noteName]) return;
-
             const sound = new Howl({
                 src: [url],
                 autoplay: false,
-                // 【关键修改】iPadOS 16.3.1 上 Web Audio 受静音开关控制，
-                // 改为 html5: true 使用 <audio> 标签，绕过静音开关限制
                 html5: true,
                 volume: 0.8,
                 preload: 'auto',
@@ -702,11 +673,7 @@
 
                 keyDiv.addEventListener('click', function(e) {
                     e.stopPropagation();
-                    // 【关键修复】首次点击时初始化音频
-                    if (!audioInitialized) {
-                        unlockAudioForIOS();
-                        audioInitialized = true;
-                    }
+                    unlockAudioForIOS();
                     const note = this.dataset.note;
                     playNoteByName(note, 0.6);
                     if (trainingMode === 'interval') {
@@ -1092,28 +1059,18 @@
 
         function nextQuestion() { generateAndPlay(); }
 
-        // 【关键修复】所有按钮点击时，首次点击初始化音频
         playBtn.addEventListener('click', () => {
-            if (!audioInitialized) {
-                unlockAudioForIOS();
-                audioInitialized = true;
-            }
+            unlockAudioForIOS();
             generateAndPlay();
         });
         repeatBtn.addEventListener('click', () => {
-            if (!audioInitialized) {
-                unlockAudioForIOS();
-                audioInitialized = true;
-            }
+            unlockAudioForIOS();
             repeatCurrentMelody();
         });
         revealBtn.addEventListener('click', revealAnswer);
         stopBtn.addEventListener('click', stopPlayback);
         nextBtn.addEventListener('click', () => {
-            if (!audioInitialized) {
-                unlockAudioForIOS();
-                audioInitialized = true;
-            }
+            unlockAudioForIOS();
             nextQuestion();
         });
         clearInputBtn.addEventListener('click', clearUserInput);
@@ -1121,14 +1078,7 @@
 
         document.addEventListener('keydown', (e) => {
             if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
-            if (e.code === 'Space') {
-                e.preventDefault();
-                if (!audioInitialized) {
-                    unlockAudioForIOS();
-                    audioInitialized = true;
-                }
-                repeatCurrentMelody();
-            }
+            if (e.code === 'Space') { e.preventDefault(); unlockAudioForIOS(); repeatCurrentMelody(); }
         });
 
         window.addEventListener('load', () => {
@@ -1136,8 +1086,8 @@
             soundMode = 'acoustic_grand_piano';
             updateSoundStatusBadge('acoustic_grand_piano', false);
             statusBar.textContent = '就绪 – 正在预加载原声钢琴…';
-            // 【关键修复】延迟预加载，等用户第一次交互后再加载
-            // 避免页面打开就创建 AudioContext 导致静音其他 App
+            // iOS: 延迟预加载
+            setTimeout(() => { preloadAllKeyboardNotes(); }, 500);
             modeSelect.value = 'melody';
             trainingMode = 'melody';
             chordTypeGroup.classList.remove('show');
@@ -1155,10 +1105,6 @@
                     document.removeEventListener('touchstart', unlockHandler);
                 }, { once: true });
             }
-
-            // 【关键修复】不在页面加载时预加载，改为首次点击时再加载
-            // 避免网页一打开就抢占音频通道，导致其他 App 静音
-            console.log('页面已加载，等待用户首次交互后初始化音频');
         });
     </script>
 </body>
